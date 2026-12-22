@@ -31,11 +31,12 @@ ACCEPTED only when all mandatory gates and scope pass, otherwise BLOCKED.
 """
 
 import math
+import re
 import functools
 import importlib.util
 from pathlib import Path
 
-from adaptive_runtime import digest, parse, safe_read, safe_rel, txt
+from adaptive_runtime import digest, parse, safe_read, safe_rel, txt, json_text
 from completion_guard import ds, exact, hx, key, nat, need, one, uid
 
 VERSION = "3.2.0"
@@ -43,6 +44,9 @@ GOAL_SCHEMA = "supervisor.goal/v1"
 CHECKPOINT_SCHEMA = "supervisor.checkpoint/v1"
 REVIEW_SCHEMA = "supervisor.review/v1"
 TEST_RECEIPT_SCHEMA = "supervisor.test-receipt/v1"
+GATE_CONTRACT_SCHEMA = "supervisor.gate-contract/v1"
+GATE_RECEIPT_SCHEMA = "supervisor.test-receipt/v2"
+LIMIT_GATE_OUTPUT = 1024 * 1024
 MODES = {"OFFLINE", "LIVE", "AUTHOR"}
 TEST_MODES = {"OFFLINE", "LIVE"}
 LIMIT_ARTIFACT = 64 * 1024 * 1024
@@ -79,6 +83,134 @@ def _unique(items, fields, cap, code):
         yield item
 
 
+def _gate_links(values, allowed, code):
+    need(type(values) is list and len(values) <= 64 and
+         all(type(x) is str and x in allowed for x in values) and len(set(values)) == len(values), code)
+    return list(values)
+
+
+def _seal_gate_contract(contract, criteria, artifacts, tests, constraints, spec_sha256):
+    """Single optional immutable goal field, not a second completion ledger.
+    Mechanical coverage is exact; Dot must still review whether English gates
+    actually observe their linked requirements.
+    """
+    need(exact(contract, {"schema", "gates","spec_refs"}) and contract["schema"] == GATE_CONTRACT_SCHEMA,
+         "INVALID_GATE_CONTRACT")
+    refs=contract["spec_refs"];spec_refs=[];paths=set()
+    need(type(refs)is list and 1<=len(refs)<=12,"GATE_SPEC_REFS_REQUIRED")
+    for ref in refs:
+        need(exact(ref,{"path","sha256"}),"INVALID_GATE_SPEC_REF")
+        safe_rel(ref["path"]);_hash(ref["sha256"])
+        need(ref["path"] not in paths,"DUPLICATE_GATE_SPEC_REF");paths.add(ref["path"]);spec_refs.append(dict(ref))
+    from stage6_intake import sha as spec_digest
+    need(spec_digest([(r["path"],r["sha256"]) for r in spec_refs])==spec_sha256,"GATE_SPEC_PIN_MISMATCH")
+    cs={x["id"]:x for x in criteria}; arts={x["id"]:x for x in artifacts}; ts={x["id"]:x for x in tests}
+    all_c,all_a,all_t,all_constraints,markers=set(),set(),set(),set(),set()
+    result=[];input_count=0
+    for g in _unique(contract["gates"], {"id"}, 64, "INVALID_GATES"):
+        common={"id","kind","outcome","requirements","criteria","artifacts","tests","constraints"}
+        need(type(g.get("kind")) is str and g["kind"] in {"manual","runnable"} and
+             exact(g,common|({"oracle"} if g["kind"]=="runnable" else set()),{"needs"}), "INVALID_GATE")
+        req=g["requirements"]
+        need(type(req)is list and len(req)<=64 and all(key(x) for x in req) and len(set(req))==len(req),"INVALID_GATE_REQUIREMENT_LINKS")
+        c=_gate_links(g["criteria"],cs,"INVALID_GATE_CRITERION_LINKS")
+        a=_gate_links(g["artifacts"],arts,"INVALID_GATE_ARTIFACT_LINKS")
+        t=_gate_links(g["tests"],ts,"INVALID_GATE_TEST_LINKS")
+        k=g["constraints"]
+        need(type(k) is list and len(k)<=len(constraints) and all(type(x) is int and 1<=x<=len(constraints) for x in k)
+             and len(set(k))==len(k),"INVALID_GATE_CONSTRAINT_LINKS")
+        need(bool(c),"GATE_CRITERION_REQUIRED")
+        needs=g.get("needs",[])
+        need(type(needs)is list and len(needs)<=64 and all(key(x) and x!=g["id"] for x in needs) and
+             len(set(needs))==len(needs),"INVALID_GATE_DEPENDENCIES")
+        out={"id":g["id"],"kind":g["kind"],"outcome":_text(g["outcome"],500),"requirements":list(req),"criteria":c,
+             "artifacts":a,"tests":t,"constraints":list(k),"needs":list(needs)}
+        if g["kind"]=="runnable":
+            need(len(t)==1 and bool(a) and not (set(t)&all_t),"RUNNABLE_GATE_TEST_AND_ARTIFACT_REQUIRED")
+            oracle=g["oracle"]
+            need(exact(oracle,{"cwd","argv","command_sha256","expected_marker"},{"inputs"}),"INVALID_GATE_ORACLE")
+            cwd=oracle["cwd"]
+            if cwd!=".":safe_rel(cwd)
+            argv=oracle["argv"]
+            need(type(argv)is list and 1<=len(argv)<=32 and all(type(x)is str for x in argv) and bool(argv[0]),"INVALID_GATE_ARGV")
+            argv=[_text(x,256) if x else "" for x in argv]
+            need(ds(argv)==oracle["command_sha256"]==ts[t[0]]["command_sha256"],"GATE_COMMAND_PIN_MISMATCH")
+            marker=oracle["expected_marker"]
+            need(type(marker)is str and re.fullmatch(r"[A-Z][A-Z0-9_]{7,79}",marker) and
+                 marker not in markers and marker not in {"TEST_PASS","ALL_PASS","ALL_PASSED","SUCCESSFUL","ALL_SUCCESS","CHECK_PASS","RESULT_OK"},
+                 "UNDECISIVE_GATE_EXPECTATION")
+            inputs=[];paths=set()
+            for dep in _unique(oracle.get("inputs",[]),{"id"},32,"INVALID_GATE_INPUTS"):
+                need(exact(dep,{"id","path","sha256"}),"INVALID_GATE_INPUT")
+                safe_rel(dep["path"]);_hash(dep["sha256"])
+                need(dep["path"] not in paths,"DUPLICATE_GATE_INPUT");paths.add(dep["path"]);inputs.append(dict(dep))
+            input_count+=len(inputs);need(input_count<=64,"GATE_INPUT_CAP_REACHED")
+            out["oracle"]={"cwd":cwd,"argv":argv,"command_sha256":oracle["command_sha256"],"expected_marker":marker,"inputs":inputs}
+            markers.add(marker)
+        else:
+            need(not t,"MANUAL_GATE_CANNOT_CERTIFY_TEST")
+        all_c.update(c);all_a.update(a);all_t.update(t);all_constraints.update(k);result.append(out)
+    need(bool(result) and any(g["requirements"] for g in result) and all_c==set(cs) and all_a==set(arts) and all_t==set(ts) and
+         all_constraints==set(range(1,len(constraints)+1)),"GATE_COVERAGE_INCOMPLETE")
+    pending={g["id"]:set(g["needs"]) for g in result}
+    need(all(v<=set(pending) for v in pending.values()),"UNKNOWN_GATE_DEPENDENCY")
+    resolved=set()
+    while pending:
+        ready={k for k,v in pending.items() if v<=resolved}
+        need(bool(ready),"GATE_DEPENDENCY_CYCLE")
+        for k in ready:pending.pop(k)
+        resolved.update(ready)
+    return {"schema":GATE_CONTRACT_SCHEMA,"spec_refs":spec_refs,"gates":result}
+
+
+def gate_check_refs(imm):
+    """Curator's typed references, not executable shell text."""
+    return ["gate:"+g["id"] for g in imm["gate_contract"]["gates"]]
+
+
+def gate_task_checks(imm):
+    """Compact mandatory TASK obligations generated only from pinned data."""
+    out=[]
+    for g in imm["gate_contract"]["gates"]:
+        common=("gate:"+g["id"]+" | "+g["outcome"]+" | requirements:"+",".join(g["requirements"])+
+                " | criteria:"+",".join(g["criteria"])+" | artifacts:"+",".join(g["artifacts"])+" | constraints:"+",".join(map(str,g["constraints"]))+
+                " | needs:"+",".join(g["needs"]))
+        if g["kind"]=="runnable":
+            o=g["oracle"];common+=" | test:"+g["tests"][0]+" | cwd:"+o["cwd"]+" | argv:"+json_text(o["argv"])+" | EXPECT line:"+o["expected_marker"]+" | parent reverify"
+        else:common+=" | manual evidence reviewed by Dot"
+        out.append(_text(common,700))
+    need(1<=len(out)<=12,"GATE_TASK_CHECKS_BOUND")
+    return out
+
+
+def gate_spec_current(root,imm):
+    if "gate_contract" not in imm:return True
+    try:
+        for ref in imm["gate_contract"]["spec_refs"]:
+            _verify_file(Path(root),ref["path"],ref["sha256"],2*1024*1024)
+        return True
+    except (ValueError,OSError,TypeError,KeyError):return False
+
+
+def gate_oracle_current(root,imm):
+    """Read-only pre-dispatch freshness check for all pinned runnable oracles."""
+    if "gate_contract" not in imm:return True
+    try:
+        root=Path(root)
+        need(root.is_absolute() and root.is_dir() and root.resolve()==root,"PROJECT_ROOT_UNAVAILABLE")
+        for gate in imm["gate_contract"]["gates"]:
+            oracle=gate.get("oracle")
+            if oracle is None:continue
+            rel=oracle["cwd"]
+            if rel!=".":safe_rel(rel)
+            cwd=root if rel=="." else root/rel
+            need(cwd.is_dir() and cwd.resolve()==cwd,"GATE_CWD_UNVERIFIED")
+            for dep in oracle["inputs"]:
+                _verify_file(root,dep["path"],dep["sha256"],LIMIT_ARTIFACT)
+        return True
+    except (ValueError,OSError,TypeError,KeyError):return False
+
+
 def seal_goal(packet):
     """Seal required scope. IDs are stable; criterion/test declarations exact.
 
@@ -93,7 +225,7 @@ def seal_goal(packet):
     """
     required = {"task_id", "project_id", "goal", "spec_sha256", "constraints",
                 "criteria", "artifacts", "tests"}
-    need(exact(packet, required, {"config_sha256"}), "INVALID_GOAL_FIELDS")
+    need(exact(packet, required, {"config_sha256","gate_contract"}), "INVALID_GOAL_FIELDS")
     constraints = packet["constraints"]
     if type(constraints) is str:
         constraints = [_text(constraints, 2000)]
@@ -129,6 +261,8 @@ def seal_goal(packet):
            "criteria": criteria, "artifacts": artifacts, "tests": tests}
     if "config_sha256" in packet:
         imm["config_sha256"] = _hash(packet["config_sha256"])
+    if "gate_contract" in packet:
+        imm["gate_contract"]=_seal_gate_contract(packet["gate_contract"],criteria,artifacts,tests,constraints,imm["spec_sha256"])
     return {"immutable": imm, "goal_sha256": ds(imm)}
 
 
@@ -146,7 +280,7 @@ def verify_goal(sealed, expected_sha256):
     return canonical["immutable"]
 
 
-def checkpoint_goal(sealed, expected_sha256, previous_revision, checkpoint):
+def checkpoint_goal(sealed, expected_sha256, previous_revision, checkpoint, gate_created_at=None):
     """Create mutable progress bound to immutable goal. Does not dispatch.
 
     Registry must atomically CAS previous_revision. ``checkpoint`` allows
@@ -175,6 +309,10 @@ def checkpoint_goal(sealed, expected_sha256, previous_revision, checkpoint):
            "next_action": _text(checkpoint["next_action"], 1200),
            "refs": list(refs), "blocker": blocker,
            "resume_intent": "RETURN_TO_ORIGINAL_GOAL" if phase != "production" else "CONTINUE"}
+    if "gate_contract" in imm:
+        need(_timestamp(gate_created_at) and gate_created_at>0,"GATE_CHECKPOINT_TIME_REQUIRED")
+        out["gate_created_at"]=gate_created_at
+    else:need(gate_created_at is None,"UNEXPECTED_GATE_CHECKPOINT_TIME")
     return {"checkpoint": out, "checkpoint_sha256": ds(out)}
 
 
@@ -191,7 +329,7 @@ def verify_checkpoint(sealed, expected_sha256, saved, expected_revision, expecte
          saved["checkpoint_sha256"] == expected_checkpoint_sha256 and
          ds(cp) == expected_checkpoint_sha256, "CHECKPOINT_INTEGRITY")
     fields = {k: cp.get(k) for k in ("last_verified", "next_action", "phase", "refs", "blocker")}
-    need(checkpoint_goal(sealed, expected_sha256, expected_revision - 1, fields) == saved,
+    need(checkpoint_goal(sealed, expected_sha256, expected_revision - 1, fields,cp.get("gate_created_at")) == saved,
          "CHECKPOINT_INTEGRITY")
     return dict(cp)
 
@@ -300,7 +438,7 @@ def _verify_file(root, path, sha, cap):
         raise ValueError("EVIDENCE_UNAVAILABLE_OR_CHANGED") from exc
 
 
-def acceptance_guard(root, sealed, expected_sha256, review):
+def acceptance_guard(root, sealed, expected_sha256, review, checkpoint_revision=None, checkpoint_created_at=None, checkpoint_sha256=None):
     """Trusted Dot/operator only; this function is not an authentication layer.
 
     ``root`` MUST be resolved from the trusted, goal-scoped existing registry.
@@ -315,6 +453,12 @@ def acceptance_guard(root, sealed, expected_sha256, review):
     for OFFLINE. The trusted caller captures genuine receipt and review from
     independent observation, not from model claims. Review itself can be stored
     by existing registry, bound to goal; this function makes no writes.
+    New gate-contract tasks require parent-run v2 receipts, exact review cycle
+    and actual checkpoint revision supplied by SupervisorOperator, plus the
+    bounded output evidence file containing the literal success-only marker.
+    The guard reads/hashes those bytes; it never stores or returns raw output.
+    No runner or automatic shell approval is included; trustworthy Dot capture
+    of the observed argv/exit/mode/execution and output file remains required.
     """
     imm = verify_goal(sealed, expected_sha256)
     root = Path(root)
@@ -322,6 +466,8 @@ def acceptance_guard(root, sealed, expected_sha256, review):
          "PROJECT_ROOT_UNAVAILABLE")
     required = {"schema", "reviewer", "task_id", "project_id", "goal_sha256", "reviewed_at", "artifacts",
                 "criteria", "tests", "blocking_defects"}
+    contract=imm.get("gate_contract")
+    if contract:required.add("gate_review")
     need(exact(review, required) and review["schema"] == REVIEW_SCHEMA and review["reviewer"] == "dot" and
          (review["task_id"], review["project_id"], review["goal_sha256"]) ==
          (imm["task_id"], imm["project_id"], expected_sha256) and _timestamp(review["reviewed_at"]),
@@ -330,17 +476,41 @@ def acceptance_guard(root, sealed, expected_sha256, review):
     need(type(defects) is list and len(defects) <= 64 and all(key(x) for x in defects) and
          len(set(defects)) == len(defects), "INVALID_DEFECTS")
     gaps, hard = [], []
+    gates={};by_test={};abandoned={};cycle=None;gate_evidence={};execution_ids=set()
+    if contract:
+        gates={g["id"]:g for g in contract["gates"]}
+        by_test={t:g for g in gates.values() for t in g["tests"]}
+        gr=review["gate_review"]
+        need(exact(gr,{"cycle","checkpoint_revision","checkpoint_sha256","abandoned"}) and key(gr["cycle"]) and
+             type(checkpoint_revision) is int and checkpoint_revision>=0 and type(gr["checkpoint_revision"]) is int and
+             gr["checkpoint_revision"]==checkpoint_revision and hx(checkpoint_sha256) and gr["checkpoint_sha256"]==checkpoint_sha256 and
+             _timestamp(checkpoint_created_at) and 0<checkpoint_created_at<=review["reviewed_at"],
+             "TRUSTED_GATE_REVIEW_REQUIRED")
+        cycle=gr["cycle"]
+        for item in _unique(gr["abandoned"],{"id"},64,"INVALID_GATE_ABANDONMENT"):
+            need(exact(item,{"id","reason"}) and item["id"] in gates,"INVALID_GATE_ABANDONMENT")
+            abandoned[item["id"]]=_text(item["reason"],1000)
+            hard.append("gate_abandoned:"+item["id"])
     artifacts = {a["id"]: a for a in imm["artifacts"]}
     criteria = {c["id"]: c for c in imm["criteria"]}
     tests = {t["id"]: t for t in imm["tests"]}
     done_a, done_c, done_t = set(), set(), set()
+    artifact_hashes={}
+    def capture(path,sha):
+        need(path not in gate_evidence or gate_evidence[path]==sha,"GATE_EVIDENCE_CONFLICT")
+        gate_evidence[path]=sha
+    if contract:
+        if not gate_spec_current(root,imm):hard.append("gate_spec_changed")
+        else:
+            for ref in contract["spec_refs"]:capture(ref["path"],ref["sha256"])
     for a in _unique(review["artifacts"], {"id"}, 64, "INVALID_ARTIFACT_REVIEW"):
         expected = artifacts.get(a["id"])
         need(exact(a, {"id", "path", "sha256"}) and expected is not None and a["path"] == expected["path"],
              "ARTIFACT_OUTSIDE_TASK")
         try:
             _verify_file(root, a["path"], a["sha256"], LIMIT_ARTIFACT)
-            done_a.add(a["id"])
+            done_a.add(a["id"]);artifact_hashes[a["id"]]=a["sha256"]
+            if contract:capture(a["path"],a["sha256"])
         except ValueError:
             hard.append("artifact_invalid:" + a["id"])
     for c in _unique(review["criteria"], {"id"}, 64, "INVALID_CRITERION_REVIEW"):
@@ -354,6 +524,7 @@ def acceptance_guard(root, sealed, expected_sha256, review):
         try:
             _verify_file(root, c["path"], c["sha256"], LIMIT_ARTIFACT)
             done_c.add(c["id"])
+            if contract:capture(c["path"],c["sha256"])
         except ValueError:
             hard.append("criterion_evidence_invalid:" + c["id"])
     for t in _unique(review["tests"], {"id"}, 64, "INVALID_TEST_REVIEW"):
@@ -364,7 +535,10 @@ def acceptance_guard(root, sealed, expected_sha256, review):
             proof = parse(_verify_file(root, t["receipt_path"], t["receipt_sha256"], LIMIT_RECEIPT).decode("utf-8"))
             pfields = {"schema", "task_id", "project_id", "goal_sha256", "test_id", "execution_id",
                        "mode", "command_sha256", "exit_code", "source"}
-            need(exact(proof, pfields) and proof["schema"] == TEST_RECEIPT_SCHEMA and
+            if contract:
+                pfields|={"gate_id","gate_sha256","review_cycle","checkpoint_revision","checkpoint_sha256","parent_verified","expected_marker",
+                          "expect_matched","output_path","output_sha256","output_bytes","started_at","finished_at","artifact_sha256s","cwd","argv"}
+            need(exact(proof, pfields) and proof["schema"] == (GATE_RECEIPT_SCHEMA if contract else TEST_RECEIPT_SCHEMA) and
                  (proof["task_id"], proof["project_id"], proof["goal_sha256"]) ==
                  (imm["task_id"], imm["project_id"], expected_sha256) and proof["test_id"] == t["id"] and
                  key(proof["execution_id"]) and proof["mode"] == t["mode"] == expected["mode"] and
@@ -372,6 +546,31 @@ def acceptance_guard(root, sealed, expected_sha256, review):
                  proof["exit_code"] == 0 and one(proof["source"], {"native_terminal"} if t["mode"] == "LIVE" else
                                                                {"native_terminal", "deterministic_local_aggregate"}),
                  "TEST_RECEIPT_UNVERIFIED")
+            if contract:
+                gate=by_test[t["id"]];oracle=gate["oracle"]
+                need(proof["gate_id"]==gate["id"] and proof["gate_sha256"]==ds(gate) and
+                     proof["review_cycle"]==cycle and type(proof["checkpoint_revision"]) is int and proof["checkpoint_revision"]==checkpoint_revision and proof["checkpoint_sha256"]==checkpoint_sha256 and
+                     proof["parent_verified"] is True and proof["expected_marker"]==oracle["expected_marker"] and proof["expect_matched"] is True and
+                     proof["cwd"]==oracle["cwd"] and proof["argv"]==oracle["argv"] and hx(proof["output_sha256"]) and type(proof["output_bytes"])is int and
+                     len(oracle["expected_marker"].encode("utf-8"))<=proof["output_bytes"]<=LIMIT_GATE_OUTPUT and
+                     _timestamp(proof["started_at"]) and _timestamp(proof["finished_at"]) and 0<checkpoint_created_at<=proof["started_at"]<=proof["finished_at"]<=review["reviewed_at"] and
+                     proof["execution_id"] not in execution_ids and set(gate["artifacts"])<=artifact_hashes.keys() and
+                     type(proof["artifact_sha256s"]) is dict and proof["artifact_sha256s"]=={k:artifact_hashes[k] for k in gate["artifacts"]},
+                     "GATE_PARENT_RECEIPT_UNVERIFIED")
+                # Dot captures the bounded actual parent-run output in project
+                # evidence; we independently read and verify its literal line,
+                # not the receipt's matched boolean or a model's summary.
+                raw_output=_verify_file(root,proof["output_path"],proof["output_sha256"],LIMIT_GATE_OUTPUT)
+                need(len(raw_output)==proof["output_bytes"] and
+                     oracle["expected_marker"] in raw_output.decode("utf-8","strict").splitlines(),
+                     "GATE_EXPECTATION_NOT_OBSERVED")
+                capture(proof["output_path"],proof["output_sha256"])
+                cwd=root if oracle["cwd"]=="." else root/oracle["cwd"]
+                need(cwd.is_dir() and cwd.resolve()==cwd,"GATE_CWD_UNVERIFIED")
+                for dep in oracle["inputs"]:
+                    _verify_file(root,dep["path"],dep["sha256"],LIMIT_ARTIFACT)
+                    capture(dep["path"],dep["sha256"])
+                execution_ids.add(proof["execution_id"]);capture(t["receipt_path"],t["receipt_sha256"])
             done_t.add(t["id"])
         except (ValueError, TypeError, UnicodeError, KeyError):
             hard.append("test_failed_or_invalid_receipt:" + t["id"])
@@ -379,6 +578,16 @@ def acceptance_guard(root, sealed, expected_sha256, review):
     gaps.extend("criterion_missing:" + x for x in criteria if x not in done_c)
     gaps.extend("test_missing:" + x for x in tests if x not in done_t)
     hard.extend("blocking_defect:" + x for x in defects)
+    met_gates=set()
+    if contract:
+        candidates={gid:g for gid,g in gates.items() if gid not in abandoned and
+                    set(g["criteria"])<=done_c and set(g["artifacts"])<=done_a and set(g["tests"])<=done_t}
+        while candidates:
+            ready={k for k,v in candidates.items() if set(v["needs"])<=met_gates}
+            if not ready:break
+            met_gates.update(ready)
+            for k in ready:candidates.pop(k)
+        gaps.extend("gate_missing:"+gid for gid in gates if gid not in met_gates)
     # A missing artifact means no stage output exists. Explicit failure, invalid
     # evidence or blocking defect never receives a successful stage label.
     if hard or set(artifacts) != done_a:
@@ -394,12 +603,40 @@ def acceptance_guard(root, sealed, expected_sha256, review):
         # Never claim LIVE_PASS if mandatory offline gates remain missing.
         stage = "LIVE_PASS" if live and (offline or not offline_required) else "OFFLINE_PASS" if offline else "BLOCKED"
     accepted = not hard and not gaps and stage != "BLOCKED"
-    return {"status": "ACCEPTED" if accepted else stage,
+    result={"status": "ACCEPTED" if accepted else ("BLOCKED" if contract else stage),
             "verification_status": stage, "accepted": accepted,
             "goal_sha256": expected_sha256, "task_id": imm["task_id"],
             "gaps": hard + gaps, "verified_artifacts": sorted(done_a),
             "verified_criteria": sorted(done_c), "verified_tests": sorted(done_t),
             "review_sha256": ds(review), "auto_dispatch": False}
+    if contract:
+        result.update(gate_review_cycle=cycle,gate_checkpoint_revision=checkpoint_revision,gate_checkpoint_sha256=checkpoint_sha256,
+                      gate_checkpoint_at=checkpoint_created_at,gate_reviewed_at=review["reviewed_at"],verified_gates=sorted(met_gates),
+                      abandoned_gates=[{"id":k,"reason":v} for k,v in abandoned.items()],
+                      gate_cwds=sorted({g["oracle"]["cwd"] for g in gates.values() if g["kind"]=="runnable"}),
+                      gate_evidence=[{"path":k,"sha256":v} for k,v in sorted(gate_evidence.items())])
+    return current_gate_acceptance(root,result,checkpoint_revision,checkpoint_sha256) if contract else result
+
+
+def current_gate_acceptance(root,result,checkpoint_revision,checkpoint_sha256=None):
+    """Passive fail-closed reread for persisted new-policy acceptance only."""
+    if type(result)is not dict or "gate_review_cycle" not in result or not result.get("accepted"):return result
+    stale=(result.get("gate_checkpoint_revision")!=checkpoint_revision or
+           (checkpoint_sha256 is not None and result.get("gate_checkpoint_sha256")!=checkpoint_sha256))
+    try:
+        for rel in result.get("gate_cwds",[]):
+            if rel!=".":safe_rel(rel)
+            cwd=Path(root) if rel=="." else Path(root)/rel
+            need(cwd.is_dir() and cwd.resolve()==cwd,"GATE_CWD_UNVERIFIED")
+        refs=result.get("gate_evidence")
+        need(type(refs)is list and bool(refs),"GATE_EVIDENCE_MISSING")
+        for ref in refs:
+            need(exact(ref,{"path","sha256"}),"GATE_EVIDENCE_INVALID")
+            _verify_file(Path(root),ref["path"],ref["sha256"],LIMIT_ARTIFACT)
+    except (ValueError,OSError,TypeError,KeyError):stale=True
+    if not stale:return result
+    return {**result,"status":"BLOCKED","accepted":False,"verification_status":"BLOCKED",
+            "gaps":[*result.get("gaps",[]),"gate_acceptance_stale"]}
 
 
 @functools.lru_cache(maxsize=1)
