@@ -1,0 +1,17 @@
+{
+  "test_only": true,
+  "no_autostart": true,
+  "checksums": {
+    "activate_adapter.py": "f1b2ce00b826fb53b8d5b73263da5a8dc1b22bfba6a78d36fa98a81716b3ca40",
+    "pinned_review_worker.py": "9296f1e5913f3316ea8898ba58d923bc34ebecba8334621a498b1df09909fe51",
+    "production_state.py": "bfbe7cce25a1cb879fc6c399204fa9324c9d180b67a3e3b1a9647836acf5ceb4",
+    "profiles/production.json": "e9f92921c1b3579062e5f057efc5c6960bed3dfda6c5475936b7cdfdc5a63873",
+    "q4_runtime.py": "1b48691c1930431496183284f09f6210a282026ff2840a2201d89e359ddf6f53",
+    "run_native.py": "3d62b3e564b4569fffc1b5fac6c2436e63a1bdace77e8ec6bae086b0a633f77d",
+    "stage63_external_provider.py": "8483d00e58f1f7a6d9d033510c4956b2d5108771b13d57345e3860ec304cb346",
+    "stage63_profile.py": "cd56269473470be59ea61dabd2e2d16ba9278b5a024cae47ca44e8c6d858526d",
+    "stage63_sse.py": "49aa131ef1d5fad27aae6e1415c2a62c06d1da90514a0ba50d9147ffa6f7463c",
+    "stage63_streaming.py": "fe7f3fd66bf9101ac5bababf46735fd7ad2d71febb26bd71d49701937ad7c366",
+    "windows_job.py": "c571443a2a3bbd5d4ece1072adc33a3bdbdb849fbc96dbd5d409573f34d8f854"
+  }
+}

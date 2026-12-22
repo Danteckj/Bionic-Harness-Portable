@@ -1,0 +1,14 @@
+{
+  "projects": {
+    "example-isolated": {
+      "root": "<ABSOLUTE_APPROVED_LOCAL_PROJECT_PATH>",
+      "spec": "approved-spec-tag",
+      "mode": "OFFLINE",
+      "workspaces": {
+        "mac": "approved-mac-workspace",
+        "samedi": "approved-windows-workspace"
+      },
+      "allowed_workflows": []
+    }
+  }
+}

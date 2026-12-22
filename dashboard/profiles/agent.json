@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "agent",
+  "status": "provisional",
+  "default_model": null,
+  "allow": ["tools","code","architecture","data","verify","resources"],
+  "preferences": {
+    "tools": ["local_agent","codex","cloud_agent"],
+    "code": ["codex","local_agent","cloud_agent"],
+    "architecture": ["cloud_agent","codex","local_agent"],
+    "data": ["local_agent","codex","cloud_agent"],
+    "verify": ["verifier","local_agent","codex","cloud_agent"],
+    "resources": ["resource_manager"]
+  },
+  "note": "Не меняет действующий профиль. Конкретный исполнитель выбирается только по проверенному снимку."
+}

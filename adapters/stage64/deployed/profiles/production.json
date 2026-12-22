@@ -1,0 +1,31 @@
+{
+  "schema": "bionic.external-provider.profile/1",
+  "profile_kind": "production-160k",
+  "project_id": "stage64-synthetic-fixture",
+  "model_id": "example-q4-model",
+  "marker": "STAGE64-SYNTHETIC-FIXTURE",
+  "first_user_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "workspace_root": "/example/isolated-workspace",
+  "read_tools": [
+    {
+      "id": "fixture-evidence-1",
+      "wire_name": "read_file_chars",
+      "path": "/example/isolated-workspace/fixture-evidence-1.txt",
+      "start_char": 0,
+      "chars_to_read": 63,
+      "byte_count": 63,
+      "byte_sha256": "b0abfbf6281221b4b1a467880164968a174f521ca713ff1c2654a6d9543f0abf",
+      "canonical_json_sha256": null
+    },
+    {
+      "id": "fixture-evidence-2",
+      "wire_name": "read_file_chars",
+      "path": "/example/isolated-workspace/fixture-evidence-2.txt",
+      "start_char": 0,
+      "chars_to_read": 63,
+      "byte_count": 63,
+      "byte_sha256": "03a5f9b922f5767016c5bcfd6baa9717ac7d7f4cfa8ca91f1102a3df5a25bdf2",
+      "canonical_json_sha256": null
+    }
+  ]
+}

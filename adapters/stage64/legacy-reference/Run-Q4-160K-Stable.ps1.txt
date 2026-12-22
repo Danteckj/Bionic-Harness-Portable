@@ -1,0 +1,34 @@
+[CmdletBinding()]
+param([switch]$InspectOnly,[switch]$RootOwnsIdleGPU,[ValidateSet('production')][string]$Case='production')
+$ProgressPreference='SilentlyContinue'
+$ErrorActionPreference='Stop'
+$root=$PSScriptRoot
+$py='D:\LLM-Pilot\Strata\control\python\python.exe'
+$sha=@{
+ 'stage63_sse.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'production_state.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'stage63_external_provider.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'stage63_profile.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'activate_adapter.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'windows_job.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'run_native.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'stage63_streaming.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'q4_runtime.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'pinned_review_worker.py'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+ 'profiles/production.json'='REPLACE_WITH_REVIEWED_FILE_SHA256'
+}
+foreach($entry in $sha.GetEnumerator()){
+ $path=Join-Path $root $entry.Key
+ $item=Get-Item -LiteralPath $path
+ if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.Value)){
+  throw 'STAGE63_WINDOWS_CODE_INTEGRITY_FAILED'
+ }
+}
+$worker=Join-Path $root 'run_native.py'
+if($InspectOnly){
+ & $py -B $worker --inspect-only
+} elseif($RootOwnsIdleGPU){
+ $profile=$Case+'.json'
+ & $py -B $worker --root-owns-idle-gpu --profile $profile --profile-sha256 $sha['profiles/'+$profile]
+} else { throw 'STAGE63_WINDOWS_OWNER_REQUIRED' }
+exit $LASTEXITCODE

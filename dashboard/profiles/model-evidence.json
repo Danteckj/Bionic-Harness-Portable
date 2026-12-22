@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "runtime_policy": {
+    "agent": {
+      "status": "provisional-integration",
+      "orchestrator": "gpt-oss-20b",
+      "reserve_api_only": "qwen4-35b-a3b-uncensored",
+      "auto_model_changes": false,
+      "cloud_must_pass_task_policy": true
+    },
+    "creative": {
+      "status": "provisional-integration",
+      "orchestrator": null,
+      "local_tool_policy": "programmatic_no_model",
+      "auto_model_changes": false,
+      "cloud_must_pass_task_policy": true
+    }
+  },
+  "provenance": "legacy provisional policy only; no live evidence included; not active configuration"
+}

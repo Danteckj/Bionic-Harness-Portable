@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "creative",
+  "status": "provisional",
+  "default_model": null,
+  "allow": ["image","video","scene","tools","verify","resources"],
+  "preferences": {
+    "image": ["comfyui"],
+    "video": ["comfyui"],
+    "scene": ["blender"],
+    "tools": ["local_agent","cloud_agent","codex"],
+    "verify": ["verifier","local_agent","codex","cloud_agent"],
+    "resources": ["resource_manager"]
+  },
+  "note": "Для управления предпочтительны исполнители, не занимающие GPU. Ничего не выгружает. До переключения состояния сохраняет внешний координатор."
+}

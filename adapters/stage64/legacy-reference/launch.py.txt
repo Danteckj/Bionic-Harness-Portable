@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Permanent Stage 6.3 Q4 160K on-demand entry; isolated allowlisted fixtures only."""
+import argparse,base64,datetime,fcntl,hashlib,json,pathlib,re,secrets,stat,subprocess
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+E=ROOT/'evidence'/'strata-q4-160k-permanent'  # shared lock across profiles
+RECEIPT=pathlib.Path(__file__).with_name('deploy.json')
+TITLE='Qwen4 Q4_K_M · Strata REVIEWED_HOST | 160K'
+MODELS={'production':'stage64/deployed/profiles/production.json'}
+SSH=['ssh','-T','-a','-x','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5',
+     '-o','ControlMaster=no','-o','ControlPath=none','-o','PermitLocalCommand=no','-o','LogLevel=ERROR']
+def sha(b):return hashlib.sha256(b).hexdigest()
+def need(x,reason):
+ if not x:raise SystemExit(reason)
+def profile(case,r):
+ f=ROOT/MODELS[case]
+ raw=f.read_bytes();p=json.loads(raw);h=sha(raw)
+ need(not f.is_symlink() and h==r['checksums']['profiles/'+case+'.json'],'UNPINNED_PROFILE')
+ need(p['profile_kind']=='production-160k' and p['first_user_sha256']=='0'*64,'NOT_A_PRODUCTION_PROFILE')
+ return p,h
+def remote(r,case,inspect):
+ name=r['bundle'];h=r['checksums']['Run-Q4-160K-Stable.ps1']
+ need(name=='REPLACE_WITH_REVIEWED_INSTALL_BUNDLE' and re.fullmatch('[a-f0-9]{64}',h),'BAD_INSTALL_RECEIPT')
+ cmd=r"$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; $p=Join-Path $env:USERPROFILE '"+name+"/Run-Q4-160K-Stable.ps1'; "
+ cmd+=f"if((Get-Item $p).Attributes -band [IO.FileAttributes]::ReparsePoint -or (Get-FileHash $p -Algorithm SHA256).Hash -ne '{h}'){{throw 'UNPINNED_STABLE_WRAPPER'}}; "
+ cmd+="& $p -Case "+case+(" -InspectOnly" if inspect else " -RootOwnsIdleGPU")+"; exit $LASTEXITCODE"
+ return 'powershell -NoProfile -NonInteractive -EncodedCommand '+base64.b64encode(cmd.encode('utf-16le')).decode()
+def main():
+ a=argparse.ArgumentParser()
+ a.add_argument('action',choices=['plan','inspect','run'])
+ a.add_argument('--case',choices=tuple(MODELS),default='production')
+ a.add_argument('--owner-confirmed-idle-slot',action='store_true')
+ o=a.parse_args(); r=json.loads(RECEIPT.read_bytes());p,h=profile(o.case,r)
+ plan=dict(status='PINNED',case=o.case,project=p['project_id'],profile_sha256=h,model=p['model_id'],context=160000,title=TITLE)
+ if o.action=='plan':print(json.dumps(plan,ensure_ascii=False));return 0
+ if o.action=='run':need(o.owner_confirmed_idle_slot,'EXPLICIT_OPERATOR_CAPABILITY_REQUIRED')
+ cfg=subprocess.run(SSH+['-G','REPLACE_WITH_REVIEWED_SSH_ALIAS'],capture_output=True,text=True,timeout=5,check=True)
+ need(not re.search(r'^(localforward|remoteforward|dynamicforward) ',cfg.stdout,re.M),'UNEXPECTED_SSH_FORWARDING')
+ if o.action=='run':
+  provider=subprocess.run(['/usr/bin/python3','-B',str(ROOT/'windows-runner/provider_q4_ram160.py'),'check'],capture_output=True,timeout=8,check=True)
+  need(json.loads(provider.stdout)['title']==TITLE,'WRONG_PROVIDER_TITLE')
+ lock=(E/'launch.lock').open('a')
+ with lock:
+  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  local=subprocess.run(['lsof','-nP','-a','-iTCP:18099','-sTCP:LISTEN'],capture_output=True,timeout=6)
+  need(local.returncode==1 and not local.stdout,'LOCAL_ENDPOINT_OCCUPIED')
+  pre=subprocess.run(SSH+['-o','ClearAllForwardings=yes','REPLACE_WITH_REVIEWED_SSH_ALIAS',remote(r,o.case,True)],capture_output=True,timeout=35,check=True)
+  readback=json.loads(pre.stdout)
+  need(readback['status']=='STAGE63_PREFLIGHT_READONLY','WRONG_READBACK')
+  if o.action=='inspect': print(json.dumps({**plan,'readback':readback},ensure_ascii=False));return 0
+  need(readback.get('admitted') is True,'RESOURCE_ADMISSION_BLOCKED')
+  secret=pathlib.Path.home()/'Library/Application Support/Bionic-Strata-Q4-160K-Replay/bearer'
+  need(not secret.is_symlink() and stat.S_IMODE(secret.stat().st_mode)==0o600,'WRONG_TOKEN_STORAGE')
+  token=secret.read_text().strip();need(re.fullmatch(r'[A-Za-z0-9_-]{43}',token),'INVALID_TOKEN')
+  lease='stage64-q4-160k-'+o.case+'-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S').lower()+'-'+secrets.token_hex(4)
+  auth={'schema':'bionic.external-provider.authority/1','lease':lease,'project_id':p['project_id'],'profile_sha256':h,'bearer':token}
+  d=E/lease;d.mkdir(mode=0o700)
+  (d/'preflight.json').write_bytes(pre.stdout)
+  print(json.dumps({**plan,'status':'STARTING','lease':lease,'evidence':d.name},ensure_ascii=False),flush=True)
+  with (d/'windows-stdout.jsonl').open('xb') as out,(d/'windows-stderr.log').open('xb') as err:
+   result=subprocess.run(SSH+['-o','ExitOnForwardFailure=yes','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3','-L',
+         '127.0.0.1:18099:127.0.0.1:18098','REPLACE_WITH_REVIEWED_SSH_ALIAS',remote(r,o.case,False)],
+         input=(json.dumps(auth)+'\n').encode(),stdout=out,stderr=err,timeout=None)
+  return result.returncode
+if __name__=='__main__':raise SystemExit(main())

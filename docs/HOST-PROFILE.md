@@ -1,0 +1,14 @@
+# Trusted host profile
+The portability patch is already integrated in this repository. Do not change an existing active harness without migration/safe-window validation.
+
+Copy host-profile.example.json to current/config/host-profile.json locally and substitute verified operator-approved SSH alias, remote COMPUTERNAME, GPU name and exact UUID, and LM Link peer name. Placeholder values fail validation. File must be private owner mode 0600 on Mac or proven private NTFS ACL on Windows. Do not commit the local profile. Existing SSH keys/known_hosts are provisioned by owner separately; StrictHostKeyChecking=yes and BatchMode=yes retained. Optional comfy_queue_url defaults null (loopback query only); an explicitly approved local/private IPv4 HTTP port 8188 /queue may be supplied. Public endpoints, userinfo, query/fragment, other ports/paths rejected. URL transmitted only as encoded data within fixed read-only PowerShell probe, not concatenated shell syntax.
+
+HostProfile is configuration of operator, not model input. Absent/malformed profile => HOST_PROFILE_UNCONFIGURED before SSH. Remote host/GPU identity mismatch => no live evidence/action. The old logical SAMEDI route key is kept for compatibility with existing cards, never accepted as actual machine name. Actual hostname and profile digest accompany observations. LM Link observers and action gates require exactly one configured peer and current matching profile/device/host evidence. No arbitrary peer inference. Existing Mac liveness, local resource probes, startup and all recovery safety checks remain. No automatic route/model/loading changes.
+
+A LIVE resource budget is now bound to profile digest + GPU UUID; an old budget under previous device-only identity cannot silently be reused. Use new approved configuration/budget ID and measured calibration before resource admission; do not rewrite old state or active leases. OFFLINE synthetic budget tests unchanged.
+
+## Tests
+From candidate current:
+    /usr/bin/python3 -m unittest -q test_host_profile test_native_samedi_resources test_supervisor_live test_supervisor_recovery test_supervisor_native_handoff test_stage6_gateway test_stage6_intake test_adaptive_runtime test_supervisor_operator test_supervisor_guards test_stage51_registry test_win_candidate
+
+125 tests total: 122 passed, 3 native Windows-only skipped. Separate wider resource/agent regression had 3 failed process_identity child-ps tests; same failures independently reproduced in unchanged R3 baseline under current author environment. No claim that those 3 tests passed. No live SSH/model/server invoked: mocked native resource/peer tests and isolated fixture only. Native Windows R3 previously 5/5, this host-profile patch not natively/live tested. Provision local profile and test in isolated safe window before actual use.

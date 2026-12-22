@@ -1,0 +1,7 @@
+{
+  "schema": "bionic.external-provider.authority/1",
+  "lease": "replace-with-reviewed-lease-id",
+  "project_id": "replace-with-reviewed-project-id",
+  "profile_sha256": "REPLACE_WITH_SHA256_OF_APPROVED_PROFILE",
+  "bearer": "REPLACE_WITH_LOCALLY_PROVISIONED_SECRET"
+}

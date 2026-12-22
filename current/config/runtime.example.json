@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "example-isolated": {
+      "root": "/ABSOLUTE/OWNED/APPROVED-WORKSPACE",
+      "spec": "approved-spec-tag",
+      "mode": "OFFLINE",
+      "workspaces": {
+        "mac": "isolated-mac-workspace"
+      },
+      "allowed_workflows": []
+    }
+  }
+}

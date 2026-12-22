@@ -1,0 +1,115 @@
+--- a/deployed/production_state.py
++++ b/deployed/production_state.py
+@@ -13,7 +13,7 @@
+ 
+ import stage63_external_provider as v3
+ from stage63_profile import (canonical, canonical_call, check, content_bytes, content_text,
+-                            finite_tool_definitions, prove_result, sha)
++                            finite_tool_definitions, prove_result, sha, parse, Reject)
+ from stage63_sse import OUTPUT, response_bytes, NativeTool, NATIVE_NAME, bionic_call
+ from stage63_streaming import Worker, StreamAbort
+ 
+@@ -130,6 +130,33 @@
+     check(len(canonical(request))<=profile.limits.request_bytes,'UPSTREAM_REQUEST_TOO_LARGE')
+     return request,offered
+ 
++def guard_unchanged_freefall_dry_run(messages,batch):
++    # The normalized history has already passed issued-call/chain validation.
++    # Limit this stop condition to the immediate, single-tool continuation:
++    # an exact repeat of the read-only, empty dry-run observation with no
++    # intervening user turn, tool action, tasks, or new parameters.
++    if len(messages)<2:return
++    prior,result=messages[-2:]
++    if prior.get('role')!='assistant' or result.get('role')!='tool':return
++    calls=prior.get('tool_calls',[])
++    if len(calls)!=1 or calls[0]['id']!=result.get('tool_call_id'):return
++    fn=calls[0]['function']
++    if fn['name']!='call_mcp_tool':return
++    try:
++        args=parse(fn['arguments'])
++        expected={'mcp_name':'Freefall','tool_name':'freefall_observe','params_json':'{}'}
++        if args!=expected:return
++        receipt=parse(result['content'])
++    except Reject:
++        return
++    if not (type(receipt) is dict and set(receipt)=={'seq','mode','tasks'} and
++            type(receipt['seq']) is int and receipt['seq']>=0 and
++            receipt['mode']=='dry-run' and receipt['tasks']==[]):return
++    # Reject the entire proposed batch before issuing any new IDs or relaying
++    # any wire response. This adapter does not execute or reconfigure Freefall.
++    check(not any(isinstance(target,NativeTool) and call['function']==fn
++                  for call,target in batch),'FREEFALL_NO_PROGRESS_DRY_RUN')
++
+ class ProductionState:
+     def __init__(self,profile,bearer,models,upstream,live_log=None,resource_log=None,readiness=None):
+         self.profile,self.bearer,self.models,self.upstream=profile,bearer,models,upstream
+@@ -203,6 +230,7 @@
+             with self.lock:
+                 if x['tool']:
+                     batch=x['batch']
++                    guard_unchanged_freefall_dry_run(req['messages'],batch)
+                     ids=tuple(c['id'] for c,_ in batch)
+                     check(all(i not in self.issued for i in ids),'DUPLICATE_UPSTREAM_TOOL_ID')
+                     origin=sha(canonical(req['messages'][1:]))
+--- a/test_native_tools.py
++++ b/test_native_tools.py
+@@ -307,6 +307,59 @@
+         self.assertEqual(str(w.failure),'FREEFALL_NO_PROGRESS_DRY_RUN')
+         self.assertEqual(set(self.state.issued),{'observe-1'})
+ 
++    def test_freefall_dry_run_guard_does_not_block_legitimate_continuations(self):
++        nm='call_mcp_tool'
++        fd={'type':'function','function':{'name':nm,'parameters':{'type':'object'}}}
++        u=message('user','Проверь тестовый Freefall.')
++        arg={'mcp_name':'Freefall','tool_name':'freefall_observe','params_json':'{}'}
++        def obs(i,params):
++            return {'id':f'observe-{i}','type':'function','function':{
++                'name':nm,'arguments':canonical(params).decode()}}
++        cases=[
++            ('active',{'seq':5,'mode':'live','tasks':[]},arg,False),
++            ('tasks',{'seq':5,'mode':'dry-run','tasks':[{'id':'fixture'}]},arg,False),
++            ('changed_args',{'seq':5,'mode':'dry-run','tasks':[]},
++             {**arg,'params_json':'{"fixture":true}'},False),
++            ('new_user_turn',{'seq':5,'mode':'dry-run','tasks':[]},arg,True),
++        ]
++        for n,(label,receipt,params,new_turn) in enumerate(cases):
++            with self.subTest(label=label):
++                self.setUp()
++                self.answers.extend([obs(2*n, arg),obs(2*n+1,params)])
++                first,_=self.complete(self.body(u,tools=[fd]))
++                ac=first['choices'][0]['message']
++                result={'role':'tool','tool_call_id':f'observe-{2*n}',
++                        'content':canonical(receipt).decode()}
++                messages=[u,ac,result]
++                if new_turn:messages.append(message('user','Проверь снова.'))
++                second,_=self.complete(self.body(*messages,tools=[fd]))
++                self.assertEqual(second['choices'][0]['message']['tool_calls'][0]['id'],
++                                 f'observe-{2*n+1}')
++
++    def test_freefall_dry_run_guard_rejects_complete_batch_before_issuing(self):
++        nm='call_mcp_tool'
++        fd={'type':'function','function':{'name':nm,'parameters':{'type':'object'}}}
++        u=message('user','Проверь тестовый Freefall.')
++        arg=canonical({'mcp_name':'Freefall','tool_name':'freefall_observe','params_json':'{}'}).decode()
++        def obs(i):
++            return {'id':f'observe-{i}','type':'function','function':{'name':nm,'arguments':arg}}
++        other={'id':'other-call','type':'function','function':{
++            'name':'fixture_status','arguments':'{}'}}
++        extra={'type':'function','function':{'name':'fixture_status','parameters':{'type':'object'}}}
++        self.answers.extend([obs(1),[{'index':0,**other},{'index':1,**obs(2)}]])
++        first,_=self.complete(self.body(u,tools=[fd,extra]))
++        receipt={'role':'tool','tool_call_id':'observe-1','content':'{"seq":5,"mode":"dry-run","tasks":[]}'}
++        body=self.body(u,first['choices'][0]['message'],receipt,tools=[fd,extra])
++        w,*_=self.admit(body)
++        self.assertTrue(w.wait(3))
++        self.assertEqual(str(w.failure),'FREEFALL_NO_PROGRESS_DRY_RUN')
++        self.assertEqual(set(self.state.issued),{'observe-1'})
++        self.assertIsNone(w.result)
++        # Reattachment returns the same refused operation, never a new call.
++        same,*_=self.admit(body)
++        self.assertIs(same,w)
++        self.assertEqual(len(self.calls),2)
++
+     def test_unannounced_native_tool_is_not_forwarded(self):
+         self.answers.append({'id':'unoffered-1','type':'function','function':{
+             'name':'not_installed','arguments':'{}'}})

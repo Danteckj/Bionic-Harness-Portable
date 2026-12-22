@@ -1,0 +1,9 @@
+{
+  "key": "stage4-mcp-synthetic-v1",
+  "prompt": "Create only stage4-mcp-result.txt in the isolated current working directory. Write exactly the ASCII line BIONIC STAGE4 MCP PILOT OK followed by one newline. Do not write anything else.",
+  "artifact": "stage4-mcp-result.txt",
+  "sha256": "1597cb9ec488008c63a5027f613d42e1b00c5b929300153758f2a0f471407e3c",
+  "timeout": 120,
+  "idle_seconds": 85,
+  "max_actions": 8
+}

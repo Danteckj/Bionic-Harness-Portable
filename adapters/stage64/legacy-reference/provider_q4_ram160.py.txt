@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Mac on-demand Bionic profile, exact CAS install/rollback; never starts software."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import errno
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import tempfile
+
+HOME=Path.home()
+CONFIG=HOME/'.lmstudio/apps/bionic/external-api-models.json'
+PRIVATE=HOME/'Library/Application Support/Bionic-Strata-Q4-160K-Replay'
+TITLE='Qwen4 Q4_K_M · Strata REVIEWED_HOST | 160K'
+MODEL='example-q4-model'
+BASE='http://127.0.0.1:18099/v1'
+CTX=160000
+OUTPUT=768
+MAX_CONFIG=512*1024
+TOKEN=re.compile(r'[A-Za-z0-9_-]{43}')
+DIGEST=re.compile(r'[a-f0-9]{64}')
+RECORD_SCHEMA='bionic.strata-on-demand.install/1'
+META='install-receipt.json'
+TOKEN_FILE='bearer'
+STATE_KEYS={'schema','config_path_sha256','entry_sha256','before_sha256','after_sha256','insert_offset','insert_length'}
+
+class Refusal(ValueError):
+    """Fixed result codes; never print request/config values."""
+
+def need(ok,code):
+    if not ok:
+        raise Refusal(code)
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+def canonical(o):
+    return json.dumps(o,sort_keys=True,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode()
+
+def same_digest(a,b):
+    return isinstance(a,str) and isinstance(b,str) and hmac.compare_digest(a,b)
+
+def hex_digest(s):
+    return isinstance(s,str) and DIGEST.fullmatch(s) is not None
+
+def pairs(items):
+    d={}
+    for k,v in items:
+        need(k not in d,'DUPLICATE_JSON_FIELD')
+        d[k]=v
+    return d
+
+DECODER=json.JSONDecoder(object_pairs_hook=pairs,parse_constant=lambda _:need(False,'NONFINITE_JSON'))
+
+def decode(raw):
+    try:
+        if isinstance(raw,bytes):
+            raw=raw.decode('utf-8')
+        return DECODER.decode(raw)
+    except Refusal:
+        raise
+    except (ValueError,TypeError,UnicodeError,RecursionError):
+        raise Refusal('INVALID_JSON') from None
+
+# Byte-preserving JSON member splicing adapted from the tool tested on native05.
+def ws(s,i):
+    while i<len(s) and s[i] in ' \t\r\n':
+        i+=1
+    return i
+
+def members(s,at):
+    i=ws(s,at)
+    need(i<len(s) and s[i]=='{','BAD_PROVIDER_OBJECT')
+    i=ws(s,i+1)
+    out={}
+    prev=None
+    while i<len(s) and s[i]!='}':
+        start=i
+        key,i=DECODER.raw_decode(s,i)
+        i=ws(s,i)
+        need(i<len(s) and s[i]==':' and isinstance(key,str) and key not in out,'BAD_PROVIDER_MEMBER')
+        i=ws(s,i+1)
+        value,end=DECODER.raw_decode(s,i)
+        out[key]=dict(start=start,value_start=i,end=end,previous_comma=prev,value=value)
+        i=ws(s,end)
+        need(i<len(s) and s[i] in ',}','BAD_PROVIDER_DELIMITER')
+        if s[i]==',':
+            prev=i
+            out[key]['next_comma']=i
+            i=ws(s,i+1)
+        else:
+            break
+    need(i<len(s) and s[i]=='}','BAD_PROVIDER_OBJECT')
+    return out,i
+
+def examine(raw,require_consent=True):
+    try:
+        s=raw.decode('utf-8')
+        d=decode(s)
+        need(type(d) is dict and type(d.get('models')) is dict,'UNKNOWN_PROVIDER_CONFIG_SCHEMA')
+        if require_consent:
+            need(d.get('CONSENT') is True,'EXTERNAL_PROVIDER_CONSENT_NOT_ALREADY_ENABLED')
+        top,_=members(s,0)
+        mm,end=members(s,top['models']['value_start'])
+        return s,d,mm,end
+    except Refusal:
+        raise
+    except (ValueError,TypeError,KeyError,IndexError,UnicodeError,RecursionError):
+        raise Refusal('UNKNOWN_PROVIDER_CONFIG_SCHEMA') from None
+
+def entry(token):
+    need(isinstance(token,str) and TOKEN.fullmatch(token),'INVALID_STABLE_BEARER')
+    return {'enabled':True,
+            'comments':'Stage 6.3 Q4 SSD pinned native 160K acceptance, loopback only. Not a default model.',
+            'apiStyle':'chatCompletions','baseUrl':BASE,'apiKey':token,'model':MODEL,
+            'maxContextLength':CTX,'maxOutputTokens':OUTPUT,'vision':False}
+
+def add_exact(raw,own):
+    s,d,mm,end=examine(raw)
+    need(TITLE not in mm,'PROVIDER_ENTRY_ALREADY_PRESENT_NO_OVERWRITE')
+    need(not any(type(v) is dict and v.get('baseUrl')==BASE for v in d['models'].values()),
+         'STABLE_LOOPBACK_ENDPOINT_ALREADY_CONFIGURED')
+    at=list(mm.values())[-1]['end'] if mm else end
+    chunk=(',' if mm else '')+'\n    '+json.dumps(TITLE,ensure_ascii=False)+': '+canonical(own).decode()+('' if mm else '\n  ')
+    new=(s[:at]+chunk+s[at:]).encode()
+    _,check,_,_=examine(new)
+    need(TITLE in check['models'] and canonical(check['models'].pop(TITLE))==canonical(own) and check==d,
+         'UNRELATED_PROVIDER_CHANGE_DURING_ADD')
+    return new,at,len(chunk)
+
+def remove_exact(raw,record):
+    s,d,mm,_=examine(raw,require_consent=False)
+    need(TITLE in mm and same_digest(sha(canonical(mm[TITLE]['value'])),record['entry_sha256']),
+         'PROVIDER_ENTRY_NOT_EXACTLY_OWNED_NO_REMOVAL')
+    m=mm[TITLE]
+    pristine=same_digest(sha(raw),record['after_sha256'])
+    if pristine:
+        left=record['insert_offset'];right=left+record['insert_length']
+        need(0<=left<=m['start']<m['end']<=right<=len(s),'INVALID_INSTALL_RECEIPT')
+    elif m['previous_comma'] is not None:
+        left,right=m['previous_comma'],m['end']
+    elif 'next_comma' in m:
+        left,right=m['start'],m['next_comma']+1
+    else:
+        left,right=m['start'],m['end']
+    new=(s[:left]+s[right:]).encode()
+    need(not pristine or same_digest(sha(new),record['before_sha256']),'EXACT_ROLLBACK_INVERSE_MISMATCH')
+    d['models'].pop(TITLE)
+    _,new_obj,_,_=examine(new,require_consent=False)
+    need(new_obj==d,'UNRELATED_PROVIDER_CHANGE_DURING_ROLLBACK')
+    return new,pristine
+
+def guarded_parent(path):
+    need(path.is_absolute() and path.parent.is_dir() and path.parent.resolve(strict=True)==path.parent,
+         'STORAGE_PARENT_NOT_CANONICAL')
+    st=path.parent.stat()
+    need(st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)&0o022==0,
+         'STORAGE_PARENT_NOT_OWNED_OR_MUTABLE_BY_OTHERS')
+
+def stamp(st):
+    return (st.st_dev,st.st_ino,st.st_uid,st.st_mode,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+
+def protected(path,maximum):
+    guarded_parent(path)
+    flags=os.O_RDONLY|os.O_NOFOLLOW|getattr(os,'O_NONBLOCK',0)
+    fd=os.open(path,flags)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and
+             stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=maximum,'UNSAFE_PRIVATE_FILE')
+        b=f.read(maximum+1)
+        need(len(b)==st.st_size and stamp(os.fstat(f.fileno()))==stamp(st) and
+             stamp(path.lstat())==stamp(st),'PRIVATE_FILE_CHANGED_WHILE_READING')
+        return b,stamp(st)
+
+def fsync_dir(path):
+    fd=os.open(path,os.O_RDONLY)
+    try:
+        try:
+            os.fsync(fd)
+        except OSError as e:
+            if e.errno not in (errno.EINVAL,errno.ENOTSUP):
+                raise
+    finally:
+        os.close(fd)
+
+def new_private(path,b):
+    guarded_parent(path)
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'wb') as f:
+        f.write(b)
+        f.flush()
+        os.fsync(f.fileno())
+    fsync_dir(path.parent)
+
+def staged_write(path,b,verify,after):
+    guarded_parent(path)
+    fd,tmp=tempfile.mkstemp(prefix='.stage63-cas-',dir=path.parent)
+    try:
+        os.fchmod(fd,0o600)
+        with os.fdopen(fd,'wb') as f:
+            f.write(b)
+            f.flush()
+            os.fsync(f.fileno())
+        verify()
+        os.replace(tmp,path)
+        fsync_dir(path.parent)
+        after()
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def commit_config(path,old,old_stamp,new):
+    def before():
+        now,st=protected(path,MAX_CONFIG)
+        need(st==old_stamp and hmac.compare_digest(now,old),'CONCURRENT_CONFIG_CHANGE_BEFORE_COMMIT')
+    def after():
+        now,_=protected(path,MAX_CONFIG)
+        need(hmac.compare_digest(now,new),'CONFIG_CHANGED_AFTER_COMMIT_REVIEW_REQUIRED')
+    staged_write(path,new,before,after)
+
+def verify_private_dir(private,create=False):
+    guarded_parent(private)
+    if create:
+        try:
+            private.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+    st=private.lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and stat.S_IMODE(st.st_mode)==0o700 and
+         private.resolve(strict=True)==private,'UNSAFE_OPERATOR_PRIVATE_DIRECTORY')
+    return private
+
+@contextmanager
+def install_lock(private,create=False):
+    verify_private_dir(private,create=create)
+    path=private/'lock'
+    fd=os.open(path,os.O_RDWR|os.O_NOFOLLOW|(os.O_CREAT if create else 0),0o600)
+    with os.fdopen(fd,'r+b') as f:
+        st=os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and
+             stat.S_IMODE(st.st_mode)==0o600 and stamp(path.lstat())==stamp(st),'UNSAFE_INSTALL_LOCK')
+        fcntl.flock(f,fcntl.LOCK_EX)
+        yield
+
+def stable_token(private,provision=False):
+    path=private/TOKEN_FILE
+    if provision and not path.exists():
+        new_private(path,(secrets.token_urlsafe(32)+'\n').encode())
+    raw,_=protected(path,128)
+    need(len(raw)==44 and raw[-1:]==b'\n','INVALID_STABLE_BEARER')
+    try:
+        token=raw[:-1].decode('ascii')
+    except UnicodeError:
+        raise Refusal('INVALID_STABLE_BEARER') from None
+    need(TOKEN.fullmatch(token) is not None,'INVALID_STABLE_BEARER')
+    return token
+
+def config_id(config):
+    return sha(str(config).encode('utf-8'))
+
+def install_record(private,config):
+    raw,_=protected(private/META,4096)
+    d=decode(raw)
+    need(type(d) is dict and set(d)==STATE_KEYS and d['schema']==RECORD_SCHEMA and
+         d['config_path_sha256']==config_id(config) and
+         all(hex_digest(d[k]) for k in ('entry_sha256','before_sha256','after_sha256')) and
+         type(d['insert_offset']) is int and type(d['insert_length']) is int and
+         0<=d['insert_offset']<=MAX_CONFIG and 0<d['insert_length']<=4096,'INVALID_INSTALL_RECEIPT')
+    return d
+
+def save_record(private,record):
+    path=private/META
+    b=canonical(record)+b'\n'
+    if not path.exists():
+        return new_private(path,b)
+    _,initial=protected(path,4096)
+    def before():
+        _,now=protected(path,4096)
+        need(initial==now,'CONCURRENT_PRIVATE_STATE_CHANGE')
+    def after():
+        now,_=protected(path,4096)
+        need(hmac.compare_digest(now,b),'CONCURRENT_PRIVATE_STATE_CHANGE')
+    staged_write(path,b,before,after)
+
+def description():
+    return dict(title=TITLE,base_url=BASE,model=MODEL,context=CTX,max_output=OUTPUT,vision=False,
+                auto_start=False,default_selection_changed=False)
+
+def plan(config):
+    raw,_=protected(config,MAX_CONFIG)
+    _,d,mm,_=examine(raw,require_consent=False)
+    return dict(status='PLAN_READONLY',current_config_sha256=sha(raw),preexisting_consent=d.get('CONSENT') is True,
+                named_entry_present=TITLE in mm,**description())
+
+def check_owned(config,private):
+    raw,_=protected(config,MAX_CONFIG)
+    record=install_record(private,config)
+    _,d,mm,_=examine(raw,require_consent=False)
+    need(TITLE in mm and same_digest(sha(canonical(mm[TITLE]['value'])),record['entry_sha256']),
+         'PROVIDER_ENTRY_NOT_EXACTLY_OWNED')
+    need(d.get('CONSENT') is True,'EXTERNAL_PROVIDER_CONSENT_NOT_ALREADY_ENABLED')
+    return dict(status='EXACT_ON_DEMAND_ENTRY_ON_DISK',current_config_sha256=sha(raw),**description())
+
+def mutation(config,private,action,expected_config_sha):
+    need(hex_digest(expected_config_sha),'EXPECTED_CONFIG_SHA_REQUIRED')
+    # Never create private state or provision a token for a known stale or consent-disabled operation.
+    initial,_=protected(config,MAX_CONFIG)
+    need(same_digest(sha(initial),expected_config_sha),'CAS_EXPECTED_CONFIG_MISMATCH')
+    _,_,mm,_=examine(initial,require_consent=action=='add')
+    if action=='add':
+        need(TITLE not in mm,'PROVIDER_ENTRY_ALREADY_PRESENT_NO_OVERWRITE')
+    with install_lock(private,create=action=='add'):
+        src,state=protected(config,MAX_CONFIG)
+        need(same_digest(sha(src),expected_config_sha),'CAS_EXPECTED_CONFIG_MISMATCH')
+        if action=='add':
+            own=entry(stable_token(private,provision=True))
+            target,offset,count=add_exact(src,own)
+            record=dict(schema=RECORD_SCHEMA,config_path_sha256=config_id(config),entry_sha256=sha(canonical(own)),
+                        before_sha256=sha(src),after_sha256=sha(target),insert_offset=offset,insert_length=count)
+            save_record(private,record)
+            commit_config(config,src,state,target)
+            return dict(status='ADDED_ON_DEMAND_ENTRY',current_config_sha256=sha(target),
+                        outside_entries_unchanged=True,**description())
+        need(action=='rollback','UNKNOWN_CONFIG_MUTATION')
+        record=install_record(private,config)
+        target,pristine=remove_exact(src,record)
+        commit_config(config,src,state,target)
+        return dict(status='REMOVED_ON_DEMAND_ENTRY',current_config_sha256=sha(target),exact_before_bytes_restored=pristine,
+                    preserved_intervening_user_edits=not pristine,**description())
+
+def code(exc):
+    if isinstance(exc,Refusal) and re.fullmatch(r'[A-Z][A-Z0-9_]{2,100}',str(exc)):
+        return str(exc)
+    if isinstance(exc,OSError):
+        return 'PRIVATE_IO_UNAVAILABLE'
+    return 'INTERNAL_ERROR_NO_DETAILS'
+
+def main(argv=None):
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action',choices=['plan','check','add','rollback'])
+    p.add_argument('--expect-config-sha256')
+    a=p.parse_args(argv)
+    try:
+        if a.action=='plan':
+            row=plan(CONFIG)
+        elif a.action=='check':
+            verify_private_dir(PRIVATE)
+            row=check_owned(CONFIG,PRIVATE)
+        else:
+            row=mutation(CONFIG,PRIVATE,a.action,a.expect_config_sha256)
+        print(canonical(row).decode())
+        return 0
+    except Exception as exc:
+        print(canonical({'status':'BLOCKED','reason':code(exc)}).decode())
+        return 2
+
+if __name__=='__main__':
+    raise SystemExit(main())

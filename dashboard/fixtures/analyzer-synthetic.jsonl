@@ -1,0 +1,24 @@
+{"seq": 1, "type": "task.started", "task": "synthetic-task", "ms": 0}
+{"seq": 2, "type": "turn.started", "task": "synthetic-task", "id": "turn", "ms": 1}
+{"seq": 3, "type": "model.request", "task": "synthetic-task", "id": "model", "ms": 2}
+{"seq": 4, "type": "model.first_output", "task": "synthetic-task", "id": "model", "ms": 27}
+{"seq": 5, "type": "tool.started", "task": "synthetic-task", "id": "tool1", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "conditions": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"seq": 6, "type": "tool.result", "task": "synthetic-task", "id": "tool1", "ok": false}
+{"seq": 7, "type": "tool.started", "task": "synthetic-task", "id": "tool2", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "conditions": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"seq": 8, "type": "tool.result", "task": "synthetic-task", "id": "tool2", "ok": true}
+{"seq": 9, "type": "context.sample", "task": "synthetic-task", "id": "ctx", "loaded_tokens": 100, "reloaded_tokens": 20}
+{"seq": 10, "type": "permission.started", "task": "synthetic-task", "id": "perm", "ms": 30}
+{"seq": 11, "type": "permission.finished", "task": "synthetic-task", "id": "perm", "ms": 50}
+{"seq": 12, "type": "idle.started", "task": "synthetic-task", "id": "idle", "ms": 51}
+{"seq": 13, "type": "idle.finished", "task": "synthetic-task", "id": "idle", "ms": 63}
+{"seq": 14, "type": "recovery.started", "task": "synthetic-task", "id": "rec"}
+{"seq": 15, "type": "recovery.finished", "task": "synthetic-task", "id": "rec", "ok": true}
+{"seq": 16, "type": "gpu.sample", "task": "synthetic-task", "device": "synthetic-gpu", "gpu_pct": 40, "vram_mib": 200}
+{"seq": 17, "type": "gpu.sample", "task": "synthetic-task", "device": "synthetic-gpu", "gpu_pct": 54, "vram_mib": 350}
+{"seq": 18, "type": "turn.finished", "task": "synthetic-task", "id": "turn", "ms": 110}
+{"seq": 19, "type": "artifact.created", "task": "synthetic-task", "id": "file", "ms": 110}
+{"seq": 20, "type": "artifact.claimed", "task": "synthetic-task", "id": "file"}
+{"seq": 21, "type": "artifact.verified", "task": "synthetic-task", "id": "file", "ok": true}
+{"seq": 22, "type": "usage.turn", "task": "synthetic-task", "id": "turn", "input_tokens": 90, "output_tokens": 20}
+{"seq": 23, "type": "usage.complete", "task": "synthetic-task"}
+{"seq": 24, "type": "task.finished", "task": "synthetic-task", "ok": true}

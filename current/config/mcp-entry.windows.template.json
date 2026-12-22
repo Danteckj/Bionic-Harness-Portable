@@ -1,0 +1,22 @@
+{
+  "name": "Bionic Harness Current",
+  "description": "Scoped Project Supervisor 3.2.1, local stdio",
+  "enabled": true,
+  "connection": {
+    "type": "stdio",
+    "command": "<ABSOLUTE_VERIFIED_PYTHON_EXE>",
+    "args": [
+      "<ABSOLUTE_GATEWAY_SCRIPT>",
+      "--adaptive",
+      "--config",
+      "<ABSOLUTE_LOCAL_RUNTIME_JSON>",
+      "--state",
+      "<ABSOLUTE_PRIVATE_NTFS_STATE>"
+    ],
+    "env": {
+      "PYTHONUTF8": "1",
+      "PYTHONDONTWRITEBYTECODE": "1"
+    }
+  },
+  "id": "<GENERATE_UUID_IF_NEW_OR_PRESERVE_EXISTING_ID>"
+}

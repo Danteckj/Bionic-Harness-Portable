@@ -1,0 +1,26 @@
+{
+  "servers": [
+    {
+      "id": "REPLACE_WITH_OWNER_GENERATED_UUID",
+      "name": "Bionic Harness Current",
+      "description": "Scoped, user-owned project Harness",
+      "enabled": true,
+      "connection": {
+        "type": "stdio",
+        "command": "/ABSOLUTE/PATH/TO/PYTHON",
+        "args": [
+          "/ABSOLUTE/PATH/TO/CHECKOUT/current/stage6_gateway.py",
+          "--adaptive",
+          "--config",
+          "/PRIVATE/PATH/runtime.json",
+          "--state",
+          "/PRIVATE/PATH/state"
+        ],
+        "env": {
+          "PYTHONUTF8": "1",
+          "PYTHONDONTWRITEBYTECODE": "1"
+        }
+      }
+    }
+  ]
+}

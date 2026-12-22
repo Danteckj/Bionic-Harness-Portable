@@ -1,0 +1,46 @@
+{
+  "windows_r3_archive_sha256": "5f304e5f129613ca822dfdca220d3a1559e925d88209233df79a750ead018607",
+  "merged_platform_files": [
+    {
+      "file": "stage6_gateway.py",
+      "mac_original_sha256": "02ba303d0998399020f4fe40f6519467df25fa342ca1494d2d7e955d9e7e2791",
+      "r3_sha256": "5f3513b2cecef82c6cb3fd227dcf4e3d5427b86da4de074b96b7e5b544ad2d44"
+    },
+    {
+      "file": "stage51_registry.py",
+      "mac_original_sha256": "e6a4ba1cb9909c72712a8767c2da750f05752176845301f7553a3011189a2d71",
+      "r3_sha256": "0326cb7659b548e17947287c060bc36edd126c473ff06a53b294af0abf677482"
+    },
+    {
+      "file": "shared_memory.py",
+      "mac_original_sha256": "837f6cf0fca8c451a32c5b0e07d6c377668d71331e2c17584b2ac1236a0b16dd",
+      "r3_sha256": "1f6728b4b343dbccc486378358844aa6240e020e23fb1b271712453fc2e7cc21"
+    },
+    {
+      "file": "win_security.py",
+      "mac_original_sha256": null,
+      "r3_sha256": "fd66835dac84204bc1f7114f3018947f61a2edfa6c7cf1030494f2c848e20edc"
+    },
+    {
+      "file": "adaptive_runtime.py",
+      "mac_original_sha256": "26eeb92579caa50674b0b7fc61d74a3b10e4f4262299aa71e04d2669fa5b56c7",
+      "r3_sha256": "c00f0006e452da0b58c4af84611b7ef651e9792aa7ab7a28bcf57d735a9d5b23"
+    },
+    {
+      "file": "stage6_checks.py",
+      "mac_original_sha256": "f90580cf18771b3ceecf606bfe2b73e1791f0df95933559852d45e7bbd4f4351",
+      "r3_sha256": "e868b018a911c8f60b73de2c15f3b6c61d3e65efd82440a45f5e61e88c687597"
+    },
+    {
+      "file": "test_win_candidate.py",
+      "mac_original_sha256": null,
+      "r3_sha256": "c12f4925c634ee97d756d2075a7bc31c753bb66da3fe9adfc982638a8066da62"
+    },
+    {
+      "file": "stage6_intake.py",
+      "mac_original_sha256": "9170c3375dfd5a4efb5f0cb1462fbd67e5fe2770a865beb602dc3dfd6c2651a5",
+      "r3_sha256": "4ebd37a992e3c5e8d8f0d5a46421ee8ea03a1eb6e3be2246135f3cb4b70d229f"
+    }
+  ],
+  "note": "Unified R3 source baseline; current Mac deployed version remains unmodified. Historic Windows tests 5/5, live registration not claimed."
+}

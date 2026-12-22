@@ -1,0 +1,9 @@
+{
+  "schema": "bionic.host-profile/v1",
+  "ssh_alias": "<OPERATOR_CONFIGURED_KNOWN_HOST_ALIAS>",
+  "host": "<VERIFIED_COMPUTERNAME>",
+  "gpu_name": "<VERIFIED_GPU_NAME>",
+  "gpu_uuid": "<VERIFIED_GPU_UUID>",
+  "lm_link_peer": "<VERIFIED_LM_LINK_PEER>",
+  "comfy_queue_url": null
+}

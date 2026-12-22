@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.log
+*.jsonl
+*.gguf
+*.bin
+*.safetensors
+*.part
+leases/
+jobs/
+evidence/
+authority.json
+bearer
+.env

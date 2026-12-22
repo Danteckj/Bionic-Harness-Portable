@@ -1,0 +1,134 @@
+{
+  "source": "SYNTHETIC_OFFLINE generated fixture; not historical replay",
+  "context-threshold": {
+    "run": {
+      "window": 10000,
+      "events": [
+        {
+          "type": "context",
+          "used": 100
+        },
+        {
+          "type": "context",
+          "used": 7000
+        },
+        {
+          "type": "context",
+          "used": 8000
+        }
+      ]
+    },
+    "decisions": [
+      "CONTINUE",
+      "CHECKPOINT",
+      "ROTATE"
+    ],
+    "checkpoint": true
+  },
+  "shared-context": {
+    "run": {
+      "window": 10000,
+      "events": [
+        {
+          "type": "context",
+          "used": 2000,
+          "error": "local_model_shared_context_exhausted"
+        }
+      ]
+    },
+    "decisions": [
+      "RECONCILE_SHARED_AND_ROTATE"
+    ],
+    "checkpoint": true
+  },
+  "tool-failure": {
+    "run": {
+      "window": 10000,
+      "available": [
+        "fixture"
+      ],
+      "events": [
+        {
+          "type": "tool_before",
+          "tool": "fixture",
+          "operation": "inspect",
+          "conditions": "a"
+        },
+        {
+          "type": "tool_result",
+          "tool": "fixture",
+          "operation": "inspect",
+          "conditions": "a",
+          "ok": false
+        },
+        {
+          "type": "tool_before",
+          "tool": "fixture",
+          "operation": "inspect",
+          "conditions": "a"
+        },
+        {
+          "type": "tool_before",
+          "tool": "fixture",
+          "operation": "inspect",
+          "conditions": "b"
+        }
+      ]
+    },
+    "decisions": [
+      "ALLOW",
+      "RECORDED",
+      "REPEAT_FAILED",
+      "ALLOW"
+    ],
+    "checkpoint": false
+  },
+  "progress-and-proof": {
+    "run": {
+      "window": 10000,
+      "max_actions": 2,
+      "events": [
+        {
+          "type": "progress",
+          "verified_milestone": "file"
+        },
+        {
+          "type": "progress",
+          "action": true
+        },
+        {
+          "type": "progress",
+          "action": true
+        },
+        {
+          "type": "progress",
+          "verified_milestone": "new-file"
+        },
+        {
+          "type": "verification",
+          "required": "LIVE",
+          "achieved": "OFFLINE"
+        },
+        {
+          "type": "probe",
+          "used": 9000,
+          "expected": [
+            "mark"
+          ],
+          "seen": [
+            "mark"
+          ]
+        }
+      ]
+    },
+    "decisions": [
+      "CONTINUE",
+      "CONTINUE",
+      "NO_PROGRESS",
+      "CONTINUE",
+      "BLOCKED",
+      "PASS"
+    ],
+    "checkpoint": false
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "scope": "Local pre-redaction snapshot verification (not remote runtime)",
+  "files_verified": 12,
+  "files_expected": 12,
+  "private_deployment_digests_omitted": true
+}
